@@ -77,7 +77,8 @@
   },
   "hand": {
     "width": 604,
-    "height": 900,
+    "height": 1650,
+    "baseHeight": 900,
     "bbox": {
       "minX": 174,
       "minY": 140,

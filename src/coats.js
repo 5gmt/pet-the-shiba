@@ -78,7 +78,7 @@ export const SHIBA_COATS = [
 
 export const STAGE_ASSETS = {
   cushion: "./assets/processed/cushion_bg.webp",
-  hand: "./assets/processed/hand.webp",
+  hand: "./assets/processed/hand.webp?v=2",
 };
 
 /**

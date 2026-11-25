@@ -662,7 +662,244 @@ async function findRaw(stem: string): Promise<string | null> {
   return null;
 }
 
+function extendHandSleeve(img: ImageDataRGBA, extraRows = 750): ImageDataRGBA {
+  const w = img.width;
+  const srcH = img.height;
+  const newH = srcH + extraRows;
+  const out = new Uint8Array(w * newH * 4);
+
+  // Copy original hand + cuff verbatim up to the smooth splice zone (srcH - 12)
+  const spliceY = srcH - 22; // y = 878
+  out.set(img.data.subarray(0, w * srcH * 4));
+
+  // Measure the real knit sleeve bounds and horizontal 3D cylindrical lighting profile
+  // across the clean band y = 855..892
+  const bandStart = srcH - 45; // 855
+  const bandEnd = srcH - 8;    // 892
+  const bandH = bandEnd - bandStart;
+
+  // Per-row left/right edge for clean normalization across the band
+  const rowLeft = new Float32Array(bandH);
+  const rowRight = new Float32Array(bandH);
+  for (let r = 0; r < bandH; r++) {
+    const y = bandStart + r;
+    let minX = w, maxX = 0;
+    for (let x = 0; x < w; x++) {
+      if (img.data[(y * w + x) * 4 + 3] > 128) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+    }
+    rowLeft[r] = minX;
+    rowRight[r] = maxX;
+  }
+
+  // Build normalized 0..1 sleeve profile (256 samples across sleeve width)
+  // AND pure high-frequency wool knit micro-texture (free of low-frequency creases!)
+  const PROF_N = 256;
+  const profR = new Float32Array(PROF_N);
+  const profG = new Float32Array(PROF_N);
+  const profB = new Float32Array(PROF_N);
+  const grainR = new Float32Array(bandH * PROF_N);
+  const grainG = new Float32Array(bandH * PROF_N);
+  const grainB = new Float32Array(bandH * PROF_N);
+
+  // First compute average 3D cylindrical lighting profile across the sleeve width
+  for (let i = 0; i < PROF_N; i++) {
+    const u = i / (PROF_N - 1);
+    let sr = 0, sg = 0, sb = 0;
+    for (let r = 0; r < bandH; r++) {
+      const y = bandStart + r;
+      const fx = rowLeft[r] + u * (rowRight[r] - rowLeft[r]);
+      const x0 = clamp(Math.floor(fx), 0, w - 1);
+      const x1 = clamp(x0 + 1, 0, w - 1);
+      const t = fx - x0;
+      const p0 = (y * w + x0) * 4;
+      const p1 = (y * w + x1) * 4;
+      sr += img.data[p0] * (1 - t) + img.data[p1] * t;
+      sg += img.data[p0 + 1] * (1 - t) + img.data[p1 + 1] * t;
+      sb += img.data[p0 + 2] * (1 - t) + img.data[p1 + 2] * t;
+    }
+    profR[i] = sr / bandH;
+    profG[i] = sg / bandH;
+    profB[i] = sb / bandH;
+  }
+
+  // Smooth the horizontal profile slightly so micro-speckles don't become vertical streaks
+  const smoothProf = (src: Float32Array, rad: number) => {
+    const dst = new Float32Array(src.length);
+    for (let i = 0; i < src.length; i++) {
+      let s = 0, c = 0;
+      for (let k = -rad; k <= rad; k++) {
+        const j = clamp(i + k, 0, src.length - 1);
+        s += src[j];
+        c++;
+      }
+      dst[i] = s / c;
+    }
+    return dst;
+  };
+  const baseProfR = smoothProf(profR, 7);
+  const baseProfG = smoothProf(profG, 7);
+  const baseProfB = smoothProf(profB, 7);
+
+  // Extract pure 2D zero-mean high-frequency wool yarn grain (2D blur subtraction removes ALL row/col bands!)
+  const rawGridR = new Float32Array(bandH * PROF_N);
+  const rawGridG = new Float32Array(bandH * PROF_N);
+  const rawGridB = new Float32Array(bandH * PROF_N);
+
+  for (let r = 0; r < bandH; r++) {
+    const y = bandStart + r;
+    for (let i = 0; i < PROF_N; i++) {
+      const u = i / (PROF_N - 1);
+      const fx = rowLeft[r] + u * (rowRight[r] - rowLeft[r]);
+      const x0 = clamp(Math.floor(fx), 0, w - 1);
+      const x1 = clamp(x0 + 1, 0, w - 1);
+      const t = fx - x0;
+      const p0 = (y * w + x0) * 4;
+      const p1 = (y * w + x1) * 4;
+      const idx = r * PROF_N + i;
+      rawGridR[idx] = img.data[p0] * (1 - t) + img.data[p1] * t;
+      rawGridG[idx] = img.data[p0 + 1] * (1 - t) + img.data[p1 + 1] * t;
+      rawGridB[idx] = img.data[p0 + 2] * (1 - t) + img.data[p1 + 2] * t;
+    }
+  }
+
+  const low2DR = blurFloat(rawGridR, PROF_N, bandH, 7);
+  const low2DG = blurFloat(rawGridG, PROF_N, bandH, 7);
+  const low2DB = blurFloat(rawGridB, PROF_N, bandH, 7);
+
+  for (let idx = 0; idx < bandH * PROF_N; idx++) {
+    grainR[idx] = rawGridR[idx] - low2DR[idx];
+    grainG[idx] = rawGridG[idx] - low2DG[idx];
+    grainB[idx] = rawGridB[idx] - low2DB[idx];
+  }
+
+  // Bilinear sampler inside the clean interior knit grain (u in [0.14, 0.86], r in [3, bandH - 4])
+  const sampleGrain = (arr: Float32Array, uWrapped: number, vWrapped: number) => {
+    const fu = (0.14 + uWrapped * 0.72) * (PROF_N - 1);
+    const fv = 3 + vWrapped * (bandH - 7);
+    const x0 = Math.floor(fu), y0 = Math.floor(fv);
+    const tx = fu - x0, ty = fv - y0;
+    const x1 = Math.min(PROF_N - 1, x0 + 1);
+    const y1 = Math.min(bandH - 1, y0 + 1);
+    const top = arr[y0 * PROF_N + x0] * (1 - tx) + arr[y0 * PROF_N + x1] * tx;
+    const bot = arr[y1 * PROF_N + x0] * (1 - tx) + arr[y1 * PROF_N + x1] * tx;
+    return top * (1 - ty) + bot * ty;
+  };
+
+  // Deterministic pseudo-random helper for non-repeating organic wool knit synthesis
+  const hash2 = (x: number, y: number) => {
+    const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+    return s - Math.floor(s);
+  };
+  const vNoise = (x: number, y: number) => {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const xf = x - xi, yf = y - yi;
+    const ux = xf * xf * (3 - 2 * xf);
+    const uy = yf * yf * (3 - 2 * yf);
+    const a = hash2(xi, yi);
+    const b = hash2(xi + 1, yi);
+    const c = hash2(xi, yi + 1);
+    const d = hash2(xi + 1, yi + 1);
+    return (a * (1 - ux) + b * ux) * (1 - uy) + (c * (1 - ux) + d * ux) * uy;
+  };
+
+  // Splice reference geometry at y = spliceY
+  const spliceIdx = spliceY - bandStart;
+  const startL = rowLeft[spliceIdx];
+  const startR = rowRight[spliceIdx];
+  const startCx = (startL + startR) * 0.5;
+  const startW = startR - startL;
+
+  // Synthesize seamless natural knit forearm from spliceY down to newH - 1
+  for (let y = spliceY; y < newH; y++) {
+    const dy = y - spliceY;
+    const progress = dy / (newH - spliceY); // 0..1
+
+    // Cross-fade seamlessly out of the photographed sleeve over the first 28px
+    const synthBlend = smoothstep(0, 28, dy);
+
+    // Subtle organic forearm widening toward elbow (natural human sweater drape!)
+    const widthNow = startW * (1.0 + progress * 0.22);
+    const edgeWobbleL = (vNoise(0.3, y * 0.015) - 0.5) * 3.0 * synthBlend;
+    const edgeWobbleR = (vNoise(4.7, y * 0.015) - 0.5) * 3.0 * synthBlend;
+    const curL = startCx - widthNow * 0.5 + edgeWobbleL;
+    const curR = startCx + widthNow * 0.5 + edgeWobbleR;
+
+    // Gentle organic non-repeating cloth drape shading (broad soft sweater folds, never periodic stripes!)
+    const foldA = (vNoise(1.4, y * 0.007) - 0.5) * 10.0;
+    const foldB = (vNoise(8.2, y * 0.016) - 0.5) * 4.0;
+
+    for (let x = 0; x < w; x++) {
+      const dp = (y * w + x) * 4;
+      const u = (x - curL) / Math.max(1, curR - curL);
+
+      // Soft fuzzy knit edge anti-aliasing (~2.2px feather)
+      const distInL = x - curL;
+      const distInR = curR - x;
+      const minDist = distInL < distInR ? distInL : distInR;
+      const edgeFuzz = (vNoise(x * 0.35, y * 0.35) - 0.5) * 1.1;
+      const synthA = clamp(smoothstep(-1.2, 1.6, minDist + edgeFuzz), 0, 1);
+
+      if (synthA <= 0.002 && y >= srcH) {
+        out[dp] = 0; out[dp + 1] = 0; out[dp + 2] = 0; out[dp + 3] = 0;
+        continue;
+      }
+
+      const ui = clamp(Math.round(clamp(u, 0, 1) * (PROF_N - 1)), 0, PROF_N - 1);
+
+      // Smooth triangle-folded dual-phase aperiodic wool grain sampling (ZERO wrap seam, ZERO row bands!)
+      const tri = (t: number) => {
+        const m = ((t % 2) + 2) % 2;
+        return m <= 1 ? m : 2 - m;
+      };
+      const tileH = bandH - 8;
+      const u1 = tri(u * 1.15 + vNoise(u * 1.3, y * 0.011) * 0.35);
+      const v1 = tri(dy / tileH);
+      const u2 = tri(u * 1.08 + 0.43 + vNoise(u * 1.7 + 5.1, y * 0.013) * 0.35);
+      const v2 = tri((dy + tileH * 0.53) / (tileH * 1.13));
+
+      // Blend smoothly with sin-squared crossfade so turn-around points are always hidden!
+      const w1 = Math.sin(v1 * Math.PI);
+      const w2 = Math.sin(v2 * Math.PI);
+      const gMix = (w2 * w2 + 0.05) / (w1 * w1 + w2 * w2 + 0.10);
+
+      const gr = sampleGrain(grainR, u1, v1) * (1 - gMix) + sampleGrain(grainR, u2, v2) * gMix;
+      const gg = sampleGrain(grainG, u1, v1) * (1 - gMix) + sampleGrain(grainG, u2, v2) * gMix;
+      const gb = sampleGrain(grainB, u1, v1) * (1 - gMix) + sampleGrain(grainB, u2, v2) * gMix;
+
+      // Subtle vertical knit stitch grain + gentle 2D organic cloth shading
+      const knitStitch = (vNoise(u * 64, y * 0.32) - 0.5) * 6.0;
+      const softMottle = (vNoise(u * 4.5, y * 0.018) - 0.5) * 8.5 * synthBlend;
+      const broadFold = (foldA * (0.4 + 0.6 * Math.sin(clamp(u, 0, 1) * Math.PI)) + foldB) * synthBlend;
+
+      const sr = clamp(baseProfR[ui] + gr * 1.12 + knitStitch + softMottle + broadFold, 0, 255);
+      const sg = clamp(baseProfG[ui] + gg * 1.12 + knitStitch + softMottle + broadFold, 0, 255);
+      const sb = clamp(baseProfB[ui] + gb * 1.12 + knitStitch + softMottle + broadFold, 0, 255);
+
+      if (y < srcH && synthBlend < 0.999) {
+        const op = (y * w + x) * 4;
+        const oa = img.data[op + 3] / 255;
+        const blendedA = oa * (1 - synthBlend) + synthA * synthBlend;
+        out[dp] = Math.round(img.data[op] * (1 - synthBlend) + sr * synthBlend);
+        out[dp + 1] = Math.round(img.data[op + 1] * (1 - synthBlend) + sg * synthBlend);
+        out[dp + 2] = Math.round(img.data[op + 2] * (1 - synthBlend) + sb * synthBlend);
+        out[dp + 3] = Math.round(clamp(blendedA * 255, 0, 255));
+      } else {
+        out[dp] = Math.round(sr);
+        out[dp + 1] = Math.round(sg);
+        out[dp + 2] = Math.round(sb);
+        out[dp + 3] = Math.round(synthA * 255);
+      }
+    }
+  }
+
+  return { width: w, height: newH, data: out };
+}
+
 async function main() {
+  const handOnly = Deno.args.includes("--hand-only");
   await Deno.mkdir(OUT_DIR, { recursive: true });
   await Deno.mkdir(SWATCH_DIR, { recursive: true });
 
@@ -672,7 +909,7 @@ async function main() {
   };
 
   // 1. Cushion background -> exact 1520x936
-  const bgPath = await findRaw("cushion_bg");
+  const bgPath = handOnly ? null : await findRaw("cushion_bg");
   let bgImg: ImageDataRGBA | null = null;
   if (bgPath) {
     const src = await probeSize(bgPath);
@@ -695,29 +932,36 @@ async function main() {
     console.log("Processed cushion_bg.webp (1520x936)");
   }
 
-  // 2. Hand sprite
+  // 2. Hand sprite (with seamless aperiodic knit forearm extension so high reaches never stretch or tile!)
   const handPath = await findRaw("hand_raw");
   if (handPath) {
     const src = await probeSize(handPath);
     const targetH = 900;
     const targetW = Math.round((src.width / src.height) * targetH);
     const handRaw = await decodeRGBA(handPath, targetW, targetH);
-    const { result, bbox } = matteChromaGreen(handRaw, {
+    const { result: mattedHand, bbox } = matteChromaGreen(handRaw, {
       skipBottomFlood: true,
       mode: "hand",
     });
-    await encodeWebP(result, `${OUT_DIR}/hand.webp`, 92);
-    await encodePNG(result, `${OUT_DIR}/hand_preview.png`);
+    const extended = extendHandSleeve(mattedHand, 750);
+    await encodeWebP(extended, `${OUT_DIR}/hand.webp`, 92);
+    await encodePNG(extended, `${OUT_DIR}/hand_preview.png`);
     meta.hand = {
-      width: result.width,
-      height: result.height,
+      width: extended.width,
+      height: extended.height,
+      baseHeight: targetH,
       bbox,
       palmNorm: {
-        x: (bbox.minX + (bbox.maxX - bbox.minX) * 0.52) / result.width,
-        y: (bbox.minY + (bbox.maxY - bbox.minY) * 0.30) / result.height,
+        x: (bbox.minX + (bbox.maxX - bbox.minX) * 0.52) / extended.width,
+        y: (bbox.minY + (bbox.maxY - bbox.minY) * 0.30) / targetH,
       },
     };
-    console.log(`Processed hand.webp (${result.width}x${result.height}), bbox=`, bbox);
+    console.log(`Processed extended hand.webp (${extended.width}x${extended.height}), baseH=${targetH}, bbox=`, bbox);
+  }
+
+  if (handOnly) {
+    console.log("Hand-only update complete.");
+    return;
   }
 
   // 3. All 7 Shiba Inu coats

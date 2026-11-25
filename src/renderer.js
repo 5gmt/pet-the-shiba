@@ -23,6 +23,15 @@ const MESH_ROWS = 32;
 const FIELD_W = 40;
 const FIELD_H = 24;
 
+// Hand/forearm geometry landmarks on extended hand.webp (604x1650):
+// Top 878px covers rigid fingers, palm, wrist & ribbed cuff (kept 100% 1:1).
+// Remaining 772px is a seamless non-repeating heather-grey knit forearm sleeve.
+const HAND_PALM_PX_X = 320.0;
+const HAND_PALM_PX_Y = 367.2;
+const HAND_SEAM_PX_Y = 878.0;
+const HAND_SLEEVE_CENTER_U = 0.594;
+const HAND_ARM_SEGS = 16;
+
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -179,26 +188,28 @@ void main() {
 }
 `;
 
-// Articulated human hand & knitted sleeve shader matching daylight / moonlight room lighting
+// Articulated human hand & seamless knitted forearm shader matching daylight / moonlight room lighting
 const FS_HAND = `
 precision mediump float;
 uniform sampler2D uTex;
 uniform float uMoon;
 uniform float uAlpha;
 varying vec2 vUv;
+varying vec3 vFur; // x: forearm extension fraction (0 on rigid hand/cuff)
 
 void main() {
   vec4 tex = texture2D(uTex, vUv);
   if (tex.a < 0.01) discard;
 
   vec3 col = tex.rgb;
-  // Slightly soften brightness & match warm indoor light
-  col *= mix(vec3(0.99, 0.97, 0.94), vec3(1.0), 0.2);
+  // Match warm indoor light with subtle natural depth shading further down the forearm
+  float armShade = 1.0 - clamp(vFur.x * 0.06, 0.0, 0.08);
+  col *= mix(vec3(0.99, 0.97, 0.94), vec3(1.0), 0.2) * armShade;
 
   if (uMoon > 0.001) {
     float lum = dot(col, vec3(0.299, 0.587, 0.114));
     vec3 moonHand = mix(vec3(lum), col, 0.46) * vec3(0.52, 0.62, 0.82);
-    // Soft moonlit highlight on left (window-facing) edge of hand
+    // Soft moonlit highlight on left (window-facing) edge of hand & sleeve
     float rim = smoothstep(0.68, 0.22, vUv.x);
     moonHand += vec3(0.04, 0.06, 0.095) * rim;
     col = mix(col, moonHand, uMoon);
@@ -340,6 +351,12 @@ export class ShibaRenderer {
     this.shibaVertCount = (MESH_COLS + 1) * (MESH_ROWS + 1);
     this.shibaVerts = new Float32Array(this.shibaVertCount * 7);
     this.shibaIndices = this._buildGridIndices(MESH_COLS, MESH_ROWS);
+
+    // Articulated hand + curved forearm mesh: 2 columns x (1 rigid hand/cuff + HAND_ARM_SEGS forearm) rows
+    this.handRows = 1 + HAND_ARM_SEGS;
+    this.handVerts = new Float32Array(2 * (this.handRows + 1) * 7);
+    this.handIndices = this._buildGridIndices(1, this.handRows);
+
     this.shibaDims = { width: 1280, height: 714 };
     this.handDims = { width: 604, height: 900 };
     this.handPalmNorm = { x: 0.53, y: 0.408 };
@@ -404,6 +421,11 @@ export class ShibaRenderer {
     this.shibaIBO = gl.createBuffer();
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.shibaIBO);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.shibaIndices, gl.STATIC_DRAW);
+
+    this.handVBO = gl.createBuffer();
+    this.handIBO = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.handIBO);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.handIndices, gl.STATIC_DRAW);
 
     // Load essential textures (cushion + hand + default coat) in parallel first so first paint is instant
     const [cushionImg, handImg, firstShibaImg] = await Promise.all([
@@ -680,10 +702,12 @@ export class ShibaRenderer {
       1 - Math.exp(-dt * (this.hand.heightTarget < this.hand.height ? 16 : 9)),
     );
 
-    // Subtle wrist tilt based on position across Shiba + horizontal stroke velocity
-    const naturalArmAngle = clamp((this.hand.x - STAGE_W * 0.56) / 1450, -0.34, 0.28);
-    const velTilt = clamp(this.hand.vx * 0.00018, -0.14, 0.14);
-    const targetAngle = naturalArmAngle * 0.65 + velTilt - 0.05;
+    // Anatomically grounded right-arm angle pointing from viewer's off-screen shoulder toward palm
+    const shoulderX = STAGE_W * 0.59;
+    const shoulderY = STAGE_H + 540;
+    const shoulderAngle = Math.atan2(this.hand.x - shoulderX, Math.max(260, shoulderY - this.hand.y));
+    const velTilt = clamp(this.hand.vx * 0.00014, -0.11, 0.11);
+    const targetAngle = clamp(shoulderAngle * 0.68 + velTilt - 0.03, -0.36, 0.24);
     this.hand.angle = lerp(this.hand.angle, targetAngle, 1 - Math.exp(-dt * 12));
 
     // Check contact between palm and Shiba body
@@ -985,39 +1009,111 @@ export class ShibaRenderer {
   }
 
   /**
-   * Computes the 4 corners of the articulated human petting hand + forearm sleeve quad.
-   * Ensures the knitted forearm always exits cleanly past the bottom of the stage.
+   * Builds the articulated hand + curved seamless knit forearm mesh in `this.handVerts`.
+   * - Segment 0 (0..HAND_SEAM_PX_Y): rigid 1:1 human hand, fingers, wrist & ribbed cuff (ZERO stretching).
+   * - Segments 1..HAND_ARM_SEGS: C1-continuous curved forearm reaching smoothly off the bottom edge
+   *   toward the viewer's off-screen right shoulder, sampling the seamless 772px extended knit sleeve at 1:1 scale.
    */
-  _computeHandQuadCorners(offsetX = 0, offsetY = 0, extraScale = 1.0) {
+  _updateHandMesh(offsetX = 0, offsetY = 0, extraScale = 1.0) {
     const hScale = 0.72 * extraScale * (1.0 + this.hand.height * 0.065);
-    const pressSqX = 1.0 + this.hand.press * 0.025;
-    const pressSqY = 1.0 - this.hand.press * 0.032;
+    const pressSqX = 1.0 + this.hand.press * 0.022;
+    const pressSqY = 1.0 - this.hand.press * 0.026;
 
-    const hw = this.handDims.width * hScale * pressSqX;
-    const hh = this.handDims.height * hScale * pressSqY;
+    const scaleX = hScale * pressSqX;
+    const scaleY = hScale * pressSqY;
+    const hw = this.handDims.width * scaleX;
+    const fullH = this.handDims.height * scaleY;
+    const seamY = HAND_SEAM_PX_Y * scaleY;
+    const seamV = HAND_SEAM_PX_Y / this.handDims.height;
 
     // Slight lift shift downward/right as hand hovers off the Shiba
     const px = this.hand.x + offsetX + this.hand.height * 16;
     const py = this.hand.y + offsetY + this.hand.height * 46;
 
-    const pivotX = this.handPalmNorm.x * hw;
-    const pivotY = this.handPalmNorm.y * hh;
+    const pivotX = HAND_PALM_PX_X * scaleX;
+    const pivotY = HAND_PALM_PX_Y * scaleY;
     const ang = this.hand.angle;
     const cs = Math.cos(ang);
     const sn = Math.sin(ang);
 
-    // Extra vertical sleeve extension so sleeve never detaches from bottom edge when petting top of screen
-    const bottomExtra = Math.max(0, (STAGE_H + 140) - (py + (hh - pivotY)));
-
     const tx = (lx, ly) => px + (lx - pivotX) * cs - (ly - pivotY) * sn;
     const ty = (lx, ly) => py + (lx - pivotX) * sn + (ly - pivotY) * cs;
 
-    return [
-      tx(0, 0), ty(0, 0),
-      tx(hw, 0), ty(hw, 0),
-      tx(0, hh + bottomExtra), ty(0, hh + bottomExtra),
-      tx(hw, hh + bottomExtra), ty(hw, hh + bottomExtra),
-    ];
+    const verts = this.handVerts;
+    let ptr = 0;
+    const writeVert = (x, y, u, v, extDist) => {
+      verts[ptr++] = x;
+      verts[ptr++] = y;
+      verts[ptr++] = u;
+      verts[ptr++] = v;
+      verts[ptr++] = extDist;
+      verts[ptr++] = 0;
+      verts[ptr++] = 0;
+    };
+
+    // Row 0: Top of rigid hand (v = 0)
+    writeVert(tx(0, 0), ty(0, 0), 0, 0, 0);
+    writeVert(tx(hw, 0), ty(hw, 0), 1, 0, 0);
+
+    // Row 1: Bottom of rigid hand + ribbed cuff (v = seamV)
+    writeVert(tx(0, seamY), ty(0, seamY), 0, seamV, 0);
+    writeVert(tx(hw, seamY), ty(hw, seamY), 1, seamV, 0);
+
+    // Curved forearm extension exiting smoothly from cuff centerline (u = HAND_SLEEVE_CENTER_U)
+    const p0x = tx(HAND_SLEEVE_CENTER_U * hw, seamY);
+    const p0y = ty(HAND_SLEEVE_CENTER_U * hw, seamY);
+    // Exact downward tangent exiting the cuff (guarantees C1 continuity with zero kink)
+    const t0x = -sn;
+    const t0y = cs;
+
+    // Extend seamlessly along the natural forearm up to available extended sleeve length
+    const availSleeveLen = Math.max(80, fullH - seamY);
+    const minDrop = (STAGE_H + 180) - p0y;
+    const reachLen = clamp(minDrop / Math.max(0.65, t0y), 80, availSleeveLen);
+
+    // Viewer's off-screen right elbow/shoulder target gently guides forearm curve
+    const shoulderX = clamp(this.hand.x * 0.48 + STAGE_W * 0.44, STAGE_W * 0.34, STAGE_W * 0.88) + offsetX;
+    const straightEndX = p0x + t0x * reachLen;
+    const p1x = p0x + t0x * reachLen * 0.46;
+    const p1y = p0y + t0y * reachLen * 0.46;
+    const bendStrength = clamp((reachLen - 110) / 700, 0.08, 0.40);
+    const p2x = lerp(straightEndX, shoulderX, bendStrength);
+    const p2y = p0y + reachLen;
+
+    let prevCx = p0x;
+    let prevCy = p0y;
+    let arcLen = 0;
+    const leftSpan = HAND_SLEEVE_CENTER_U * hw;
+    const rightSpan = (1.0 - HAND_SLEEVE_CENTER_U) * hw;
+
+    for (let i = 1; i <= HAND_ARM_SEGS; i++) {
+      const t = i / HAND_ARM_SEGS;
+      const omt = 1 - t;
+
+      const cx = omt * omt * p0x + 2 * omt * t * p1x + t * t * p2x;
+      const cy = omt * omt * p0y + 2 * omt * t * p1y + t * t * p2y;
+
+      let dtx = 2 * omt * (p1x - p0x) + 2 * t * (p2x - p1x);
+      let dty = 2 * omt * (p1y - p0y) + 2 * t * (p2y - p1y);
+      const tLen = Math.hypot(dtx, dty) || 1;
+      dtx /= tLen;
+      dty /= tLen;
+
+      // Right-hand perpendicular normal matching Row 1's +X axis (cs, sn) at t = 0
+      const nx = dty;
+      const ny = -dtx;
+
+      arcLen += Math.hypot(cx - prevCx, cy - prevCy);
+      prevCx = cx;
+      prevCy = cy;
+
+      // Exact 1:1 texel density sampling straight down the seamless 1650px forearm texture
+      const vCoord = Math.min(0.996, seamV + arcLen / fullH);
+      const extFrac = clamp(arcLen / availSleeveLen, 0, 1);
+
+      writeVert(cx - nx * leftSpan, cy - ny * leftSpan, 0, vCoord, extFrac);
+      writeVert(cx + nx * rightSpan, cy + ny * rightSpan, 1, vCoord, extFrac);
+    }
   }
 
   render() {
@@ -1120,7 +1216,7 @@ export class ShibaRenderer {
     }
 
     // ------------------------------------------------------------------------
-    // PASS 4: Dynamic Soft Cast Shadow of Hand & Forearm onto Fur + Cushion
+    // PASS 4: Dynamic Soft Cast Shadow of Hand & Curved Forearm onto Fur + Cushion
     // ------------------------------------------------------------------------
     if (this.hand.visible > 0.01) {
       const prog = this.programs.shadow;
@@ -1129,13 +1225,12 @@ export class ShibaRenderer {
       const hHeight = this.hand.height;
       const sx = 9 + hHeight * 24;
       const sy = 10 + hHeight * 26;
-      const corners = this._computeHandQuadCorners(sx, sy, 1.01);
-      this._setQuadVerts(...corners);
+      this._updateHandMesh(sx, sy, 1.01);
 
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVBO);
-      gl.bufferData(gl.ARRAY_BUFFER, this.quadVerts, gl.DYNAMIC_DRAW);
-      this._bindMeshAttribs(prog, this.quadVBO);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIBO);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.handVBO);
+      gl.bufferData(gl.ARRAY_BUFFER, this.handVerts, gl.DYNAMIC_DRAW);
+      this._bindMeshAttribs(prog, this.handVBO);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.handIBO);
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.textures.hand);
@@ -1159,22 +1254,21 @@ export class ShibaRenderer {
       const shadowOp = this.hand.visible * lerp(0.32, 0.16, hHeight);
       gl.uniform1f(gl.getUniformLocation(prog, "uOpacity"), shadowOp);
 
-      gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+      gl.drawElements(gl.TRIANGLES, this.handIndices.length, gl.UNSIGNED_SHORT, 0);
     }
 
     // ------------------------------------------------------------------------
-    // PASS 5: Articulated Photorealistic Human Hand & Knit Forearm
+    // PASS 5: Articulated Photorealistic Human Hand & Curved Knit Forearm
     // ------------------------------------------------------------------------
     if (this.hand.visible > 0.01) {
       const prog = this.programs.hand;
       gl.useProgram(prog);
-      const corners = this._computeHandQuadCorners(0, 0, 1.0);
-      this._setQuadVerts(...corners);
+      this._updateHandMesh(0, 0, 1.0);
 
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVBO);
-      gl.bufferData(gl.ARRAY_BUFFER, this.quadVerts, gl.DYNAMIC_DRAW);
-      this._bindMeshAttribs(prog, this.quadVBO);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIBO);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.handVBO);
+      gl.bufferData(gl.ARRAY_BUFFER, this.handVerts, gl.DYNAMIC_DRAW);
+      this._bindMeshAttribs(prog, this.handVBO);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.handIBO);
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.textures.hand);
@@ -1183,7 +1277,7 @@ export class ShibaRenderer {
       gl.uniform1f(gl.getUniformLocation(prog, "uMoon"), this.moonCurrent);
       gl.uniform1f(gl.getUniformLocation(prog, "uAlpha"), this.hand.visible);
 
-      gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+      gl.drawElements(gl.TRIANGLES, this.handIndices.length, gl.UNSIGNED_SHORT, 0);
     }
   }
 }
