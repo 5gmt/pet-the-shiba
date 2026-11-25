@@ -1,0 +1,92 @@
+{
+  "stage": {
+    "width": 1520,
+    "height": 936
+  },
+  "coats": {
+    "aka": {
+      "width": 1280,
+      "height": 714,
+      "bbox": {
+        "minX": 173,
+        "minY": 181,
+        "maxX": 1191,
+        "maxY": 564
+      }
+    },
+    "kuro": {
+      "width": 1280,
+      "height": 714,
+      "bbox": {
+        "minX": 173,
+        "minY": 184,
+        "maxX": 1189,
+        "maxY": 561
+      }
+    },
+    "shiro": {
+      "width": 1280,
+      "height": 714,
+      "bbox": {
+        "minX": 170,
+        "minY": 182,
+        "maxX": 1193,
+        "maxY": 563
+      }
+    },
+    "goma": {
+      "width": 1280,
+      "height": 714,
+      "bbox": {
+        "minX": 174,
+        "minY": 182,
+        "maxX": 1190,
+        "maxY": 563
+      }
+    },
+    "kurogoma": {
+      "width": 1280,
+      "height": 714,
+      "bbox": {
+        "minX": 174,
+        "minY": 183,
+        "maxX": 1191,
+        "maxY": 562
+      }
+    },
+    "cream": {
+      "width": 1280,
+      "height": 714,
+      "bbox": {
+        "minX": 174,
+        "minY": 182,
+        "maxX": 1190,
+        "maxY": 565
+      }
+    },
+    "mofu": {
+      "width": 1280,
+      "height": 714,
+      "bbox": {
+        "minX": 174,
+        "minY": 173,
+        "maxX": 1184,
+        "maxY": 592
+      }
+    }
+  },
+  "hand": {
+    "width": 604,
+    "height": 900,
+    "bbox": {
+      "minX": 174,
+      "minY": 140,
+      "maxX": 455,
+      "maxY": 899
+    },
+    "palmNorm": {
+      "x": 0.53,
+      "y": 0.40855555555555556
+    }
+  }
+}

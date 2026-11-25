@@ -1,0 +1,4 @@
+assets/raw/
+assets/processed/*_preview.png
+.DS_Store
+Thumbs.db
