@@ -16,6 +16,7 @@ import { ShibaRenderer, STAGE_W, STAGE_H } from "./renderer.js";
 
 const SCHEME_KEY = "shiba-color-scheme";
 const COAT_KEY = "shiba-coat-id";
+const EAR_MODE_KEY = "shiba-ear-mode";
 
 const viewerEl = document.getElementById("viewer");
 const stageEl = document.getElementById("stage");
@@ -27,21 +28,28 @@ const soundBtn = document.getElementById("sound");
 const expandBtn = document.getElementById("expand");
 const sizeSlider = document.getElementById("shiba-size");
 const widthSlider = document.getElementById("shiba-width");
+const earModeInputs = document.querySelectorAll('input[name="ear-mode"]');
 const schemeMeta = document.querySelector('meta[name="color-scheme"]');
 const themeColorMeta = document.querySelector('meta[name="theme-color"]');
 
 const audio = new ShibaAudio();
 const renderer = new ShibaRenderer(canvasEl, SHIBA_COATS, STAGE_ASSETS);
 renderer.onSigh = () => audio.triggerSigh();
+renderer.onEarSquish = (strength) => audio.triggerEarSquish(strength);
+renderer.onEarBounce = (strength) => audio.triggerEarBounce(strength);
+renderer.onEarFold = () => audio.triggerEarFold();
 
 let toastTimer = null;
-function showCoatToast(coat) {
-  toastEl.textContent = `${coat.name} — ${coat.subtitle}`;
+function showToast(text) {
+  toastEl.textContent = text;
   toastEl.classList.add("is-visible");
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     toastEl.classList.remove("is-visible");
   }, 1900);
+}
+function showCoatToast(coat) {
+  showToast(`${coat.name} — ${coat.subtitle}`);
 }
 
 // ============================================================================
@@ -191,6 +199,34 @@ widthSlider.addEventListener("dblclick", () => {
   syncWidth();
 });
 
+// Ear attitude selector (おまかせ / 飛行機耳 / 立ち耳)
+const EAR_MODE_TOASTS = {
+  auto: "耳の反応: おまかせ（気まぐれ飛行機耳 & 立ち耳）",
+  airplane: "耳の反応: 飛行機耳（近づくと後ろへペタン）",
+  upright: "耳の反応: 立ち耳（指先でぷにゅっと押しつぶせます）",
+};
+
+function applyEarMode(mode, announce = false) {
+  const valid = mode === "airplane" || mode === "upright" ? mode : "auto";
+  renderer.setEarMode(valid);
+  earModeInputs.forEach((input) => {
+    input.checked = input.value === valid;
+  });
+  if (announce) {
+    showToast(EAR_MODE_TOASTS[valid]);
+  }
+}
+
+earModeInputs.forEach((input) => {
+  input.addEventListener("change", () => {
+    if (!input.checked) return;
+    applyEarMode(input.value, true);
+    try {
+      localStorage.setItem(EAR_MODE_KEY, input.value);
+    } catch {}
+  });
+});
+
 // ============================================================================
 // 4. Sound & Fullscreen Toggles
 // ============================================================================
@@ -241,12 +277,15 @@ function eventToStageCoords(ev) {
   return [sx, sy];
 }
 
-stageEl.addEventListener("pointerenter", () => {
+stageEl.addEventListener("pointerenter", (ev) => {
   stageEl.dataset.over = "true";
+  const [sx, sy] = eventToStageCoords(ev);
+  renderer.pointerHover(sx, sy, true);
 });
 
 stageEl.addEventListener("pointerleave", () => {
   delete stageEl.dataset.over;
+  renderer.pointerHover(0, 0, false);
 });
 
 stageEl.addEventListener("pointerdown", (ev) => {
@@ -259,6 +298,7 @@ stageEl.addEventListener("pointerdown", (ev) => {
   stageEl.dataset.pressed = "true";
 
   const [sx, sy] = eventToStageCoords(ev);
+  renderer.pointerHover(sx, sy, true);
   renderer.pointerDown(sx, sy);
 
   // Resume Web Audio context if sound toggle is active
@@ -266,8 +306,9 @@ stageEl.addEventListener("pointerdown", (ev) => {
 });
 
 stageEl.addEventListener("pointermove", (ev) => {
-  if (activePointerId !== ev.pointerId) return;
   const [sx, sy] = eventToStageCoords(ev);
+  renderer.pointerHover(sx, sy, true);
+  if (activePointerId !== ev.pointerId) return;
   renderer.pointerMove(sx, sy, true);
 });
 
@@ -298,6 +339,11 @@ stageEl.addEventListener("keydown", (ev) => {
     delete stageEl.dataset.pressed;
     renderer.pointerUp();
     renderer.triggerAutoStroke("head");
+  } else if (ev.key === "e" || ev.key === "E") {
+    ev.preventDefault();
+    delete stageEl.dataset.pressed;
+    renderer.pointerUp();
+    renderer.triggerAutoStroke("earSquish");
   }
 });
 
@@ -312,12 +358,14 @@ async function boot() {
 
   await renderer.init();
 
-  // Restore last selected coat if saved
+  // Restore last selected coat & ear attitude if saved
   let initialIndex = 0;
   try {
     const savedCoat = localStorage.getItem(COAT_KEY);
     const idx = SHIBA_COATS.findIndex((c) => c.id === savedCoat);
     if (idx >= 0) initialIndex = idx;
+    const savedEarMode = localStorage.getItem(EAR_MODE_KEY);
+    if (savedEarMode) applyEarMode(savedEarMode, false);
   } catch {}
 
   updateCoatButtons(initialIndex);

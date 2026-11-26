@@ -18,8 +18,8 @@ import { SHIBA_ANATOMY } from "./coats.js";
 
 const STAGE_W = 1520;
 const STAGE_H = 936;
-const MESH_COLS = 52;
-const MESH_ROWS = 32;
+const MESH_COLS = 84;
+const MESH_ROWS = 52;
 const FIELD_W = 40;
 const FIELD_H = 24;
 
@@ -158,13 +158,13 @@ void main() {
 
   vec3 col = base.rgb;
 
-  // 1. Subtle tactile fur compression hollow & silky directional stroke sheen under the palm
-  float press = clamp(vFur.x, 0.0, 1.0);
+  // 1. Subtle tactile fur compression hollow, ear-fold crease shadow & silky directional stroke sheen
+  float press = clamp(vFur.x, 0.0, 1.4);
   float strokeMag = clamp(length(vFur.yz), 0.0, 1.0);
-  // Softly darken right inside the palm depression like parting warm double-coat fur
-  col *= (1.0 - press * 0.068);
+  // Softly darken inside palm depression & squished ear crease like thick double-coat Shiba fur
+  col *= (1.0 - min(press, 1.0) * 0.072 - max(0.0, press - 1.0) * 0.18);
   // Silky combed sheen along the trailing edge of the stroke
-  float sheen = strokeMag * (0.35 + 0.65 * (1.0 - press)) * uFurSheen;
+  float sheen = strokeMag * (0.35 + 0.65 * (1.0 - min(press, 1.0))) * uFurSheen;
   vec3 sheenTint = mix(vec3(1.06, 0.99, 0.90), vec3(0.76, 0.86, 1.0), uMoon);
   col += col * sheenTint * sheen;
 
@@ -301,12 +301,44 @@ export class ShibaRenderer {
     this.comfort = 0.0;       // 0..1 rises during soothing petting
     this.petAccum = 0.0;      // accumulated soothing time toward a contented sigh
     this.sighTimer = 0.0;     // active sigh envelope timer (0..1.4s)
-    this.earFold = 0.0;       // 0..1 airplane ears (飛行機耳)
-    this.earFoldVel = 0.0;
-    this.earTwitch = 0.0;
-    this.nextTwitchAt = 4.5;
     this.headLeanX = 0.0;
     this.headLeanY = 0.0;
+
+    // Independent dual-ear cartilage & anticipatory airplane-ear physics
+    // earMode: "auto" (natural Shiba: alternates between airplane ears & upright squishy ears),
+    //          "airplane" (eagerly folds ears back when hand approaches/pets head),
+    //          "upright" (keeps ears proudly up for tactile ear-squishing & elastic spring-back)
+    this.earMode = "auto";
+    this.hover = { over: false, x: STAGE_W * 0.5, y: STAGE_H * 0.5 };
+    this.wasNearHead = false;
+    this.autoWantsAirplane = true;
+    this.autoApproachCount = 0;
+    this.uprightPlayTimer = 0; // keeps ears playfully upright for a few seconds right after squishing an ear
+
+    const makeEarState = (cfg, stiffScale) => ({
+      cfg,
+      stiffScale,
+      // Voluntary airplane-ear fold (0 = upright, 1 = laid sleekly back)
+      volFold: 0.0,
+      volFoldVel: 0.0,
+      // Direct physical cartilage squish under petting fingers/palm (0 = rest, 1 = flattened; <0 = elastic overshoot!)
+      squash: 0.0,
+      squashVel: 0.0,
+      // Direct physical directional tip bend (-1..1 in U and V)
+      bendU: 0.0,
+      bendUVel: 0.0,
+      bendV: 0.0,
+      bendVVel: 0.0,
+      // Independent attentive twitch
+      twitch: 0.0,
+      wasContact: false,
+      peakSquash: 0.0,
+    });
+    this.ears = [
+      makeEarState(SHIBA_ANATOMY.earTop, 1.0),
+      makeEarState(SHIBA_ANATOMY.earBottom, 0.91),
+    ];
+    this.nextTwitchAt = 4.2;
 
     // Curled donut tail (巻き尾) wag oscillator
     this.tailWagPhase = 0.0;
@@ -335,16 +367,20 @@ export class ShibaRenderer {
       vy: 0,
       angle: -0.06,
       press: 0.0,           // 0..1 active petting contact on Shiba
+      earResistance: 0.0,   // 0..1 subtle tactile resistance when pressing an upright ear
       isPressed: false,
       onShiba: false,
     };
 
-    // Automated stroke (initial greeting, coat-switch preview, Space/Enter/T keys)
+    // Automated stroke (initial greeting, coat-switch preview, Space/Enter/T/H/E keys)
     this.autoStroke = null;
     this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     // Callback hooks (e.g. for ShibaAudio)
     this.onSigh = null;
+    this.onEarSquish = null;
+    this.onEarBounce = null;
+    this.onEarFold = null;
 
     // Static/dynamic geometry buffers
     this.quadVerts = new Float32Array(4 * 7); // 4 vertices * (pos2, uv2, fur3)
@@ -486,6 +522,30 @@ export class ShibaRenderer {
     this.chonkTarget = v <= 5 ? lerp(0.82, 1.0, v / 5) : lerp(1.0, 1.36, (v - 5) / 5);
   }
 
+  setEarMode(mode) {
+    if (mode === "auto" || mode === "airplane" || mode === "upright") {
+      this.earMode = mode;
+      if (mode === "upright") {
+        // Perk ears up crisply with a tiny bounce so they're ready to squish!
+        this.ears.forEach((e) => {
+          e.twitch = 0.8;
+        });
+      }
+    }
+  }
+
+  /**
+   * Tracks pointer hovering over the stage (before pressing) so the Shiba can sense
+   * an approaching hand and anticipate with airplane ears or an attentive ear twitch.
+   */
+  pointerHover(sx, sy, isOver) {
+    this.hover.over = Boolean(isOver);
+    if (isOver) {
+      this.hover.x = clamp(sx, 0, STAGE_W);
+      this.hover.y = clamp(sy, 0, STAGE_H);
+    }
+  }
+
   async selectCoat(index, playPreview = true) {
     if (index < 0 || index >= this.coats.length) return;
     const coat = this.coats[index];
@@ -529,14 +589,32 @@ export class ShibaRenderer {
       };
     } else if (kind === "head") {
       // Gentle head-to-shoulder stroke triggering airplane ears
+      this.autoWantsAirplane = true;
+      this.uprightPlayTimer = 0;
       this.autoStroke = {
         kind,
         t: 0,
-        duration: 1.75,
-        startX: cx - 255 * s,
-        endX: cx + 40 * s,
-        yBase: cy - 4 * s,
+        duration: 1.85,
+        startX: cx - 265 * s,
+        endX: cx + 45 * s,
+        yBase: cy - 8 * s,
         arcY: 16 * s,
+      };
+    } else if (kind === "earSquish") {
+      // Dedicated fingertip ear-squish & elastic spring-back demo right across the upright top ear!
+      this.autoWantsAirplane = false;
+      this.uprightPlayTimer = 6.5;
+      // Place palm slightly below the top ear so the fingertips glide visibly right over the ear!
+      const earStageX = cx + (SHIBA_ANATOMY.earTop.centerU - SHIBA_ANATOMY.centerU) * this.shibaBox.w;
+      const earStageY = cy + (SHIBA_ANATOMY.earTop.centerV - SHIBA_ANATOMY.centerV) * this.shibaBox.h * this.chonkCurrent;
+      this.autoStroke = {
+        kind,
+        t: 0,
+        duration: 1.85,
+        startX: earStageX - 36 * s,
+        endX: earStageX + 112 * s,
+        yBase: earStageY + 132,
+        arcY: 14,
       };
     } else {
       // Full classic Shiba stroke: crown -> neck ruff -> plush back -> hips
@@ -740,32 +818,241 @@ export class ShibaRenderer {
       this.sighTimer = Math.max(0, this.sighTimer - dt);
     }
 
-    // 1. Airplane ears (飛行機耳) when petting head / ears / mochi cheeks!
-    const nearHead = pressContact > 0.12 && handU > 0.08 && handU < 0.43;
-    const earTarget = nearHead
-      ? clamp(0.65 + speedNorm * 0.35, 0.65, 1.0)
-      : pressContact > 0.2
-        ? 0.16 * this.comfort
-        : 0.0;
-    const earStiff = nearHead ? 36 : 16;
-    const earDamp = 7.5;
-    const earAcc = (earTarget - this.earFold) * earStiff - this.earFoldVel * earDamp;
-    this.earFoldVel += earAcc * dt;
-    this.earFold = clamp(this.earFold + this.earFoldVel * dt, 0, 1.12);
+    // 1. Independent Dual-Ear Cartilage & Anticipatory Airplane-Ear Physics
+    // Compute 3 anatomical touch points on the hand (palm, fingertips pad, thumb pad)
+    // so you can squish an upright ear with just your fingertips AND watch it deform clearly!
+    const hScaleNow = 0.72 * (1.0 + this.hand.height * 0.065);
+    const hAng = this.hand.angle;
+    const hSn = Math.sin(hAng);
+    const hCs = Math.cos(hAng);
+    const tipDistPx = 152 * hScaleNow;
+    const thumbXOff = -82 * hScaleNow;
+    const thumbYOff = -28 * hScaleNow;
 
-    // Subtle idle ear micro-twitch every ~6-11 seconds
+    const handTouchStage = [
+      { x: this.hand.x, y: this.hand.y, rU: 0.066, rV: 0.092, weight: 1.0 },
+      {
+        x: this.hand.x + hSn * tipDistPx,
+        y: this.hand.y - hCs * tipDistPx,
+        rU: 0.058,
+        rV: 0.088,
+        weight: 1.0,
+      },
+      {
+        x: this.hand.x + thumbXOff * hCs - thumbYOff * hSn,
+        y: this.hand.y + thumbXOff * hSn + thumbYOff * hCs,
+        rU: 0.048,
+        rV: 0.072,
+        weight: 0.85,
+      },
+    ];
+    const handTouchUV = handTouchStage.map((pt) => {
+      const uv = this._stageToShibaUV(pt.x, pt.y);
+      return { ...pt, u: uv.u, v: uv.v };
+    });
+
+    const handDownStrength = clamp((1.0 - this.hand.height) * this.hand.visible, 0, 1);
+
+    // Detect hover/hand approaching the Shiba's head for anticipatory airplane ears vs upright readiness
+    const probeStageX = handDownStrength > 0.15 ? this.hand.x : this.hover.x;
+    const probeStageY = handDownStrength > 0.15 ? this.hand.y : this.hover.y;
+    const probeActive = handDownStrength > 0.15 || this.hover.over;
+    const probeUV = this._stageToShibaUV(probeStageX, probeStageY);
+    // Also check fingertips proximity when hand is active
+    const tipUV = handTouchUV[1];
+    const distHeadPalm = Math.hypot((probeUV.u - SHIBA_ANATOMY.headU) / 0.19, (probeUV.v - SHIBA_ANATOMY.headV) / 0.27);
+    const distHeadTip = handDownStrength > 0.15
+      ? Math.hypot((tipUV.u - SHIBA_ANATOMY.headU) / 0.19, (tipUV.v - SHIBA_ANATOMY.headV) / 0.27)
+      : 99;
+    const distHead = Math.min(distHeadPalm, distHeadTip);
+    const isNearHead = probeActive && distHead < 1.05;
+
+    // Check if user is approaching directly onto one of the ears (vs crown/forehead)
+    const distToEarDirect = (earCfg) => Math.hypot((probeUV.u - earCfg.centerU) / 0.068, (probeUV.v - earCfg.centerV) / 0.095);
+    const directEarApproach = probeActive &&
+      (distToEarDirect(SHIBA_ANATOMY.earTop) < 0.92 || distToEarDirect(SHIBA_ANATOMY.earBottom) < 0.92);
+
+    if (this.uprightPlayTimer > 0) {
+      this.uprightPlayTimer = Math.max(0, this.uprightPlayTimer - dt);
+    }
+
+    // In natural "auto" mode: decide on each new approach whether the Shiba folds into
+    // airplane ears OR playfully leaves its ears upright to be squished!
+    if (isNearHead && !this.wasNearHead) {
+      this.autoApproachCount += 1;
+      if (this.earMode === "auto") {
+        if (this.uprightPlayTimer > 0 || directEarApproach) {
+          // Approaching an ear directly or right after ear-squish play -> keep ears upright!
+          this.autoWantsAirplane = false;
+          this.ears.forEach((e) => {
+            e.twitch = Math.max(e.twitch, 0.72);
+          });
+        } else {
+          // Alternate organically between anticipatory airplane ears & playful upright ears
+          this.autoWantsAirplane = (this.autoApproachCount % 2 === 1);
+          if (this.autoWantsAirplane && this.onEarFold) {
+            this.onEarFold();
+          } else {
+            this.ears.forEach((e) => {
+              e.twitch = Math.max(e.twitch, 0.65);
+            });
+          }
+        }
+      } else if (this.earMode === "airplane" && this.onEarFold) {
+        this.onEarFold();
+      }
+    }
+    this.wasNearHead = isNearHead;
+
+    // Subtle idle ear micro-twitch every ~6-11 seconds (independently on left or right ear!)
     this.nextTwitchAt -= dt;
     if (this.nextTwitchAt <= 0 && !this.reducedMotion) {
-      this.earTwitch = 1.0;
-      this.nextTwitchAt = 6.5 + Math.random() * 5.5;
+      const which = Math.random() < 0.5 ? 0 : 1;
+      this.ears[which].twitch = 1.0;
+      this.nextTwitchAt = 5.8 + Math.random() * 5.2;
     }
-    this.earTwitch = Math.max(0, this.earTwitch - dt * 4.5);
 
-    // Gentle head lean into palm when petting cheeks/head
-    const leanTX = nearHead ? clamp((handU - SHIBA_ANATOMY.headU) * 0.12, -0.012, 0.012) : 0;
-    const leanTY = nearHead ? clamp((handV - SHIBA_ANATOMY.headV) * 0.16, -0.015, 0.015) : 0;
-    this.headLeanX = lerp(this.headLeanX, leanTX, 1 - Math.exp(-dt * 8));
-    this.headLeanY = lerp(this.headLeanY, leanTY, 1 - Math.exp(-dt * 8));
+    // Update each ear independently (top/right ear & bottom/left ear)
+    let maxEarResistance = 0;
+    let earHeadPushU = 0;
+    let earHeadPushV = 0;
+
+    for (let ei = 0; ei < this.ears.length; ei++) {
+      const ear = this.ears[ei];
+      const cfg = ear.cfg;
+      ear.twitch = Math.max(0, ear.twitch - dt * 4.8);
+
+      // Compute strongest direct physical contact on THIS ear across palm, fingertips & thumb
+      let earContact = 0;
+      let bestTouch = null;
+      for (let ti = 0; ti < handTouchUV.length; ti++) {
+        const tp = handTouchUV[ti];
+        const du = (tp.u - cfg.centerU) / tp.rU;
+        const dv = (tp.v - cfg.centerV) / tp.rV;
+        const d = Math.hypot(du, dv);
+        const w = (1.0 - smoothstep(0.32, 1.15, d)) * tp.weight * handDownStrength;
+        if (w > earContact) {
+          earContact = w;
+          bestTouch = tp;
+        }
+      }
+
+      // A. Voluntary Airplane-Ear Fold target (0 = upright, 1 = folded sleekly backward)
+      let volTarget = 0.0;
+      const headProx = probeActive ? 1.0 - smoothstep(0.45, 1.15, distHead) : 0.0;
+
+      if (this.earMode === "upright") {
+        volTarget = 0.0;
+      } else if (this.earMode === "airplane") {
+        if (isNearHead) {
+          volTarget = clamp(0.74 + headProx * 0.26 + (handDownStrength > 0.2 ? 0.14 : 0), 0, 1.0);
+        } else if (pressContact > 0.2) {
+          volTarget = 0.35 + this.comfort * 0.45;
+        }
+      } else {
+        // "auto" — authentic Shiba behavior:
+        // Sometimes anticipates hand with airplane ears; other times stays proudly upright so you can squish!
+        if (this.uprightPlayTimer > 0) {
+          volTarget = 0.0;
+        } else if (isNearHead && this.autoWantsAirplane) {
+          // Anticipatory fold already starts on hover before touching, deepens gently on crown pet!
+          volTarget = clamp(0.62 + headProx * 0.32 + (pressContact > 0.2 ? 0.14 : 0), 0, 1.0);
+        } else if (pressContact > 0.25 && this.comfort > 0.65 && earContact < 0.15) {
+          // Melts softly into relaxed airplane ears after long soothing back/head petting
+          volTarget = clamp((this.comfort - 0.6) * 1.4, 0, 0.72);
+        } else {
+          volTarget = 0.0;
+        }
+      }
+
+      // If you physically grab/push an ear directly while it was folded, relax voluntary fold slightly
+      // so you can still knead & flip it freely!
+      if (earContact > 0.22 && volTarget > 0.2) {
+        volTarget *= 0.45;
+      }
+
+      // Critically damped smooth muscle spring for voluntary airplane-ear folding
+      const volStiff = (volTarget > ear.volFold ? 24 : 13) * ear.stiffScale;
+      const volDamp = 8.4;
+      const volAcc = (volTarget - ear.volFold) * volStiff - ear.volFoldVel * volDamp;
+      ear.volFoldVel += volAcc * dt;
+      ear.volFold = clamp(ear.volFold + ear.volFoldVel * dt, 0, 1.08);
+
+      // B. Direct Physical Cartilage Ear-Squish & Directional Bend!
+      // Stronger & springier when the ear is upright (low volFold)!
+      const uprightness = 1.0 - clamp(ear.volFold * 0.65, 0, 0.65);
+      const isTouchingEar = earContact > 0.12;
+
+      if (isTouchingEar && bestTouch) {
+        // Engaging an upright ear enters playful upright-squish window in auto mode
+        if (this.earMode === "auto" && ear.volFold < 0.35) {
+          this.uprightPlayTimer = Math.max(this.uprightPlayTimer, 4.8);
+        }
+
+        const targetSquash = clamp(earContact * (0.72 + 0.36 * uprightness), 0, 1.05);
+        // Velocity-driven fold direction + static contact push (pushing from outside squishes inward!)
+        const velPushU = clamp(this.hand.vx / 480, -1.25, 1.25);
+        const velPushV = clamp(this.hand.vy / 480, -1.25, 1.25);
+        const offsetPushU = clamp((cfg.centerU - bestTouch.u) * 8.5, -0.55, 0.55);
+        const offsetPushV = clamp((cfg.centerV - bestTouch.v) * 6.5, -0.55, 0.55);
+
+        const targetBendU = clamp((velPushU * 0.85 + offsetPushU * 0.55) * earContact, -1.15, 1.15);
+        const targetBendV = clamp((velPushV * 0.85 + offsetPushV * 0.55) * earContact, -1.15, 1.15);
+
+        // Smooth responsive yielding under palm weight (plush yet firm Shiba ear cartilage!)
+        const pressRate = 1 - Math.exp(-dt * 22);
+        const prevSq = ear.squash;
+        ear.squash = lerp(ear.squash, targetSquash, pressRate);
+        ear.squashVel = (ear.squash - prevSq) / dt;
+        ear.bendU = lerp(ear.bendU, targetBendU, pressRate);
+        ear.bendUVel = (targetBendU - ear.bendU) * 8;
+        ear.bendV = lerp(ear.bendV, targetBendV, pressRate);
+        ear.bendVVel = (targetBendV - ear.bendV) * 8;
+        ear.peakSquash = Math.max(ear.peakSquash, ear.squash);
+
+        if (!ear.wasContact && targetSquash > 0.22 && this.onEarSquish) {
+          this.onEarSquish(targetSquash * uprightness);
+        }
+
+        maxEarResistance = Math.max(maxEarResistance, earContact * uprightness);
+        earHeadPushU += ear.bendU * earContact * 0.004;
+        earHeadPushV += ear.bendV * earContact * 0.005;
+      } else {
+        // Released! Underdamped elastic cartilage spring-back ("ポヨンッ!" bounce upright!)
+        if (ear.wasContact && ear.peakSquash > 0.22) {
+          // Crisp upward rebound velocity kick right as the fingers slide off the squished ear
+          ear.squashVel -= (3.2 + ear.peakSquash * 2.8) * uprightness;
+          if (this.onEarBounce) {
+            this.onEarBounce(ear.peakSquash * uprightness);
+          }
+          ear.peakSquash = 0;
+        }
+
+        const cartStiff = 165 * ear.stiffScale;
+        const cartDamp = 6.2; // deliberately underdamped for an unmistakable "ポヨンッ!" bounce!
+        const sqAcc = -ear.squash * cartStiff - ear.squashVel * cartDamp;
+        ear.squashVel += sqAcc * dt;
+        ear.squash = clamp(ear.squash + ear.squashVel * dt, -0.36, 1.15);
+
+        const bendStiff = 132 * ear.stiffScale;
+        const bendDamp = 6.6;
+        ear.bendUVel += (-ear.bendU * bendStiff - ear.bendUVel * bendDamp) * dt;
+        ear.bendU = clamp(ear.bendU + ear.bendUVel * dt, -1.25, 1.25);
+        ear.bendVVel += (-ear.bendV * bendStiff - ear.bendVVel * bendDamp) * dt;
+        ear.bendV = clamp(ear.bendV + ear.bendVVel * dt, -1.25, 1.25);
+      }
+
+      ear.wasContact = isTouchingEar;
+    }
+
+    this.hand.earResistance = lerp(this.hand.earResistance, maxEarResistance, 1 - Math.exp(-dt * 18));
+
+    // Gentle head nestle/yield into palm & ear pressure
+    const nearHeadPet = pressContact > 0.12 && handU > 0.08 && handU < 0.43;
+    const leanTX = (nearHeadPet ? clamp((handU - SHIBA_ANATOMY.headU) * 0.11, -0.011, 0.011) : 0) + earHeadPushU;
+    const leanTY = (nearHeadPet ? clamp((handV - SHIBA_ANATOMY.headV) * 0.14, -0.014, 0.014) : 0) + earHeadPushV;
+    this.headLeanX = lerp(this.headLeanX, leanTX, 1 - Math.exp(-dt * 10));
+    this.headLeanY = lerp(this.headLeanY, leanTY, 1 - Math.exp(-dt * 10));
 
     // 2. Curled donut tail (巻き尾) wag dynamics!
     const nearBackOrTail = pressContact > 0.12 && handU > 0.48;
@@ -883,8 +1170,20 @@ export class ShibaRenderer {
     const wagBase = Math.sin(this.tailWagPhase) * this.tailWagAmp * 0.23;
     const wagTipLag = Math.sin(this.tailWagPhase - 0.55) * this.tailWagAmp * 0.11;
 
-    const earFoldAmt = this.earFold;
-    const twitchOffset = Math.sin(this.earTwitch * Math.PI) * 0.16;
+    // Precompute per-ear trigonometry for both independent ears (airplane fold + cartilage squish!)
+    const earPre = this.ears.map((e) => {
+      const twitchAmt = Math.sin(e.twitch * Math.PI) * 0.22;
+      const foldAngle = (e.volFold + twitchAmt) * 0.96; // ~55 deg unmistakable sleek Shiba 飛行機耳 sweep!
+      return {
+        cfg: e.cfg,
+        volFold: e.volFold,
+        cosF: Math.cos(foldAngle),
+        sinF: Math.sin(foldAngle),
+        squash: e.squash,
+        bendU: e.bendU,
+        bendV: e.bendV,
+      };
+    });
 
     const verts = this.shibaVerts;
     let ptr = 0;
@@ -913,31 +1212,61 @@ export class ShibaRenderer {
         dv += dv * breathScale * ribEnv * 2.1;
         du += (u - SHIBA_ANATOMY.chestU) * breathScale * ribEnv * 0.55;
 
-        // 3. Gentle head nestle/lean into palm
+        // 3. Gentle head nestle/lean into palm & ear pressure
         const headMask = 1.0 - smoothstep(0.28, 0.44, u);
         du += this.headLeanX * headMask;
         dv += this.headLeanY * headMask;
 
-        // 4. Iconic Shiba Airplane Ears (飛行機耳) + subtle idle ear twitch
-        if (u > 0.17 && u < 0.38) {
-          // Top ear
-          const et = SHIBA_ANATOMY.earTop;
-          const etDist = Math.hypot((u - et.u) / et.radiusU, (v - et.v) / et.radiusV);
-          const etW = 1.0 - smoothstep(0.22, 1.05, etDist);
-          if (etW > 0.001) {
-            const fold = earFoldAmt + twitchOffset;
-            // Fold back (+u) and flatten gently outward (-v)
-            du += fold * 0.028 * etW;
-            dv -= fold * 0.022 * etW;
-          }
-          // Bottom ear
-          const eb = SHIBA_ANATOMY.earBottom;
-          const ebDist = Math.hypot((u - eb.u) / eb.radiusU, (v - eb.v) / eb.radiusV);
-          const ebW = 1.0 - smoothstep(0.22, 1.05, ebDist);
-          if (ebW > 0.001) {
-            const fold = earFoldAmt;
-            du += fold * 0.028 * ebW;
-            dv += fold * 0.022 * ebW;
+        // 4. Independent Dual-Ear Cartilage Kinematics:
+        //    (a) Voluntary sleek backward airplane-ear hinge rotation (飛行機耳)
+        //    (b) Direct physical ear-squish pancake flattening + directional tip folding + elastic spring bounce!
+        let earCreaseShade = 0;
+        if (u > 0.205 && u < 0.325) {
+          for (let ei = 0; ei < 2; ei++) {
+            const ep = earPre[ei];
+            const cfg = ep.cfg;
+            const side = cfg.side;
+            const lu = u - cfg.baseU;
+            const lv = (v - cfg.baseV) * side; // >= 0 going outward from skull base toward ear tip (~0.095)
+            if (lv < -0.015 || lv > 0.135) continue;
+
+            // Sculpted triangular ear mask (0 on forehead & mochi cheeks, rising crisply right from ear hinge to 1.0!)
+            const tipFrac = clamp(lv / 0.095, 0, 1);
+            const outW = smoothstep(-0.003, 0.024, lv);
+            const uCenter = -0.006 * tipFrac;
+            const uHalf = lerp(0.041, 0.031, tipFrac);
+            const uW = 1.0 - smoothstep(uHalf * 0.72, uHalf * 1.16, Math.abs(lu - uCenter));
+            const outerW = 1.0 - smoothstep(0.098, 0.134, lv);
+            const mask = outW * uW * outerW;
+            if (mask <= 0.001) continue;
+
+            // Work in true isotropic pixel space (lx, ly) so rotating & squishing the triangular ear
+            // preserves authentic Shiba proportions with zero aspect-ratio shearing!
+            const lx = lu * w;
+            const ly = lv * h;
+
+            // (a) Voluntary hinge rotation backward toward neck (+lx) + sleek aerodynamic flatten (飛行機耳)
+            let nlx = lx * ep.cosF + ly * ep.sinF + ep.volFold * 14.0 * tipFrac;
+            let nly = (-lx * ep.sinF + ly * ep.cosF) * (1.0 - ep.volFold * 0.22);
+
+            // (b) Physical ear squish: deep plush pancake compression along protrusion axis + volume-preserving widen
+            //     (negative squash during elastic rebound stretches tip briefly taller for a "ポヨンッ!" bounce!)
+            const sq = ep.squash;
+            nly *= (1.0 - sq * 0.58);
+            nlx *= (1.0 + Math.max(-0.16, sq) * 0.28);
+
+            // (c) Direct directional tip fold/kneading under moving fingers (forward, backward, or sideways!)
+            const tipWeight = 0.22 + 0.78 * tipFrac;
+            nlx += ep.bendU * 48.0 * tipWeight;
+            nly += ep.bendV * side * 36.0 * tipWeight;
+
+            du += ((nlx - lx) / w) * mask;
+            dv += ((nly - ly) / h) * side * mask;
+
+            // Rich 3D fold crease shadow right along the bent ear base when squished or folded
+            const creaseBand = Math.exp(-Math.pow((lv - 0.028) / 0.026, 2)) * uW;
+            const foldAmt = Math.max(Math.max(0, sq) * 1.25, ep.volFold * 0.55);
+            earCreaseShade = Math.max(earCreaseShade, foldAmt * creaseBand);
           }
         }
 
@@ -970,7 +1299,8 @@ export class ShibaRenderer {
         verts[ptr++] = py;
         verts[ptr++] = u;
         verts[ptr++] = v;
-        verts[ptr++] = fpress;
+        // Values > 1.0 carry extra 3D ear-crease depth into the Shiba fragment shader
+        verts[ptr++] = fpress + earCreaseShade * 0.85;
         verts[ptr++] = clamp(fdx * 36, -1, 1);
         verts[ptr++] = clamp(fdy * 36, -1, 1);
       }
@@ -1016,8 +1346,8 @@ export class ShibaRenderer {
    */
   _updateHandMesh(offsetX = 0, offsetY = 0, extraScale = 1.0) {
     const hScale = 0.72 * extraScale * (1.0 + this.hand.height * 0.065);
-    const pressSqX = 1.0 + this.hand.press * 0.022;
-    const pressSqY = 1.0 - this.hand.press * 0.026;
+    const pressSqX = 1.0 + this.hand.press * 0.022 + this.hand.earResistance * 0.014;
+    const pressSqY = 1.0 - this.hand.press * 0.026 - this.hand.earResistance * 0.018;
 
     const scaleX = hScale * pressSqX;
     const scaleY = hScale * pressSqY;

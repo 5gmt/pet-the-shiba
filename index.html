@@ -96,7 +96,7 @@
         role="application"
         aria-label="柴犬を撫でるキャンバス"
         aria-describedby="gesture"
-        aria-keyshortcuts="Space Enter T"
+        aria-keyshortcuts="Space Enter H E T"
       >
         <canvas id="scene" width="1520" height="936"></canvas>
 
@@ -120,7 +120,7 @@
       </div>
 
       <p id="gesture" class="sr">
-        柴犬の上をドラッグまたはスワイプして撫でられます。頭を撫でると飛行機耳になり、背中やしっぽを撫でると巻き尾を振ります。SpaceまたはEnterキーで背中を撫で、Tキーでしっぽを撫でます。
+        柴犬の上をドラッグまたはスワイプして撫でられます。頭に手を近づけると飛行機耳に倒すこともあれば、立ち耳のまま待っていて指先で押しつぶして弾力を楽しむこともできます。SpaceまたはEnterで背中、Hで頭、Eで耳つぶし、Tでしっぽを撫でます。
       </p>
     </div>
 
@@ -167,8 +167,8 @@
       </div>
     </div>
 
-    <!-- Physique adjustment popover (Invoker Commands + Popover API + CSS Anchor Positioning) -->
-    <div id="proportions-panel" popover="auto" class="proportions-panel" aria-label="柴犬の体格調整">
+    <!-- Physique & Ear Reaction Adjustment Popover (Invoker Commands + Popover API + CSS Anchor Positioning) -->
+    <div id="proportions-panel" popover="auto" class="proportions-panel" aria-label="柴犬の体格と耳の反応を調整">
       <div class="slider-row">
         <svg class="slider-glyph" width="18" height="18" aria-hidden="true"><use href="#icon-shiba-sm"/></svg>
         <label class="sr" for="shiba-size">柴犬の大きさ</label>
@@ -199,12 +199,30 @@
         >
         <svg class="slider-glyph" width="22" height="22" aria-hidden="true"><use href="#icon-shiba-chonk"/></svg>
       </div>
+
+      <fieldset class="ear-mode-fieldset">
+        <legend class="ear-mode-legend">耳の反応</legend>
+        <div class="ear-mode-group">
+          <label class="ear-option">
+            <input type="radio" name="ear-mode" value="auto" checked>
+            <span>おまかせ</span>
+          </label>
+          <label class="ear-option">
+            <input type="radio" name="ear-mode" value="airplane">
+            <span>飛行機耳</span>
+          </label>
+          <label class="ear-option">
+            <input type="radio" name="ear-mode" value="upright">
+            <span>立ち耳</span>
+          </label>
+        </div>
+      </fieldset>
     </div>
 
     <footer class="footer">
       <span class="footer-note">柴犬撫でシミュレーター</span>
       <span class="footer-sep" aria-hidden="true">·</span>
-      <span class="footer-hint">ドラッグで撫でる / Space・T</span>
+      <span class="footer-hint">ドラッグで撫でる / Space・E・T</span>
     </footer>
   </main>
 

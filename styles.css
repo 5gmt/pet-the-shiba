@@ -505,6 +505,82 @@ input[type="range"]:focus-visible {
   border-radius: 999px;
 }
 
+/* Ear attitude segmented radio group inside adjustment popover */
+.ear-mode-fieldset {
+  margin: 4px 0 0;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--edge);
+  accent-color: var(--accent);
+}
+
+.ear-mode-legend {
+  font-size: 0.74rem;
+  color: var(--muted);
+  margin-bottom: 7px;
+  padding: 0;
+  letter-spacing: 0.04em;
+}
+
+.ear-mode-group {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+}
+
+.ear-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ear-option input[type="radio"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ear-option span {
+  display: block;
+  width: 100%;
+  text-align: center;
+  padding: 5px 4px;
+  border-radius: 7px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--muted);
+  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.ear-option:hover span {
+  color: var(--ink);
+}
+
+.ear-option input[type="radio"]:checked + span {
+  background: var(--surface-panel);
+  color: var(--ink);
+  box-shadow: 0 1px 4px rgba(42, 28, 16, 0.14);
+}
+
+.ear-option input[type="radio"]:focus-visible + span {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
 /* Footer */
 .footer {
   display: flex;

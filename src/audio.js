@@ -22,6 +22,9 @@ export class ShibaAudio {
     this.lastWagSign = 0;
     this.lastThumpTime = 0;
     this.lastSighTime = 0;
+    this.lastEarSquishTime = 0;
+    this.lastEarBounceTime = 0;
+    this.lastEarFoldTime = 0;
   }
 
   _initContext() {
@@ -240,5 +243,115 @@ export class ShibaAudio {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.11);
+  }
+
+  /**
+   * Plush, cushioned velvety squish rustle when pressing down an upright Shiba ear.
+   */
+  triggerEarSquish(strength = 0.7) {
+    if (!this.enabled || !this.ctx || !this.noiseBuffer || this.ctx.state !== "running") return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastEarSquishTime < 0.22) return;
+    this.lastEarSquishTime = now;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.Q.value = 1.6;
+    filter.frequency.setValueAtTime(560, now);
+    filter.frequency.exponentialRampToValueAtTime(240, now + 0.16);
+
+    const env = this.ctx.createGain();
+    const peak = 0.11 * Math.min(1, Math.max(0.25, strength));
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(peak, now + 0.035);
+    env.gain.exponentialRampToValueAtTime(0.0005, now + 0.19);
+
+    src.connect(filter);
+    filter.connect(env);
+    env.connect(this.masterGain);
+    src.start(now, Math.random() * 2.5);
+    src.stop(now + 0.21);
+  }
+
+  /**
+   * Subtle silky elastic "pop/flick" brush sound as a squished Shiba ear springs back upright.
+   */
+  triggerEarBounce(strength = 0.7) {
+    if (!this.enabled || !this.ctx || !this.noiseBuffer || this.ctx.state !== "running") return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastEarBounceTime < 0.18) return;
+    this.lastEarBounceTime = now;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.Q.value = 2.1;
+    filter.frequency.setValueAtTime(360, now);
+    filter.frequency.exponentialRampToValueAtTime(1180, now + 0.085);
+
+    const env = this.ctx.createGain();
+    const peak = 0.085 * Math.min(1, Math.max(0.25, strength));
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(peak, now + 0.018);
+    env.gain.exponentialRampToValueAtTime(0.0005, now + 0.11);
+
+    // Tiny soft cartilage thump harmonic
+    const osc = this.ctx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(115, now);
+    osc.frequency.exponentialRampToValueAtTime(195, now + 0.07);
+    const oscGain = this.ctx.createGain();
+    oscGain.gain.setValueAtTime(0.0001, now);
+    oscGain.gain.linearRampToValueAtTime(0.018 * strength, now + 0.012);
+    oscGain.gain.exponentialRampToValueAtTime(0.0004, now + 0.085);
+
+    src.connect(filter);
+    filter.connect(env);
+    env.connect(this.masterGain);
+    osc.connect(oscGain);
+    oscGain.connect(this.masterGain);
+
+    src.start(now, Math.random() * 2.5);
+    src.stop(now + 0.13);
+    osc.start(now);
+    osc.stop(now + 0.095);
+  }
+
+  /**
+   * Soft anticipatory fur brush when the Shiba drops its ears back into airplane ears.
+   */
+  triggerEarFold() {
+    if (!this.enabled || !this.ctx || !this.noiseBuffer || this.ctx.state !== "running") return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastEarFoldTime < 1.2) return;
+    this.lastEarFoldTime = now;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.Q.value = 1.4;
+    filter.frequency.setValueAtTime(620, now);
+    filter.frequency.exponentialRampToValueAtTime(340, now + 0.24);
+
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.045, now + 0.06);
+    env.gain.exponentialRampToValueAtTime(0.0004, now + 0.26);
+
+    src.connect(filter);
+    filter.connect(env);
+    env.connect(this.masterGain);
+    src.start(now, Math.random() * 2.5);
+    src.stop(now + 0.28);
   }
 }

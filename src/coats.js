@@ -83,6 +83,7 @@ export const STAGE_ASSETS = {
 
 /**
  * Anatomical landmarks in normalized Shiba texture UV coordinates (0..1 on 1280x714).
+ * Ear hinges & tips measured directly from the master overhead Shiba photograph.
  */
 export const SHIBA_ANATOMY = {
   // Visual center of the Shiba's resting torso in UV space
@@ -90,12 +91,28 @@ export const SHIBA_ANATOMY = {
   centerV: 0.505,
   // Head & ears (facing left)
   noseU: 0.15,
-  headU: 0.265,
-  headV: 0.495,
-  earTop: { u: 0.262, v: 0.335, radiusU: 0.068, radiusV: 0.115 },
-  earBottom: { u: 0.262, v: 0.625, radiusU: 0.068, radiusV: 0.115 },
-  cheekTop: { u: 0.225, v: 0.385 },
-  cheekBottom: { u: 0.225, v: 0.610 },
+  headU: 0.258,
+  headV: 0.485,
+  earTop: {
+    baseU: 0.259,
+    baseV: 0.384,
+    centerU: 0.255,
+    centerV: 0.336,
+    tipU: 0.246,
+    tipV: 0.291,
+    side: -1,
+  },
+  earBottom: {
+    baseU: 0.259,
+    baseV: 0.577,
+    centerU: 0.255,
+    centerV: 0.624,
+    tipU: 0.247,
+    tipV: 0.667,
+    side: 1,
+  },
+  cheekTop: { u: 0.215, v: 0.385 },
+  cheekBottom: { u: 0.215, v: 0.605 },
   // Ribcage breathing center
   chestU: 0.50,
   chestV: 0.505,
